@@ -1,4 +1,4 @@
-# Underwater fish detection, stage one
+# Underwater fish detection
 
 `train.py` trains RF-DETR with one class, `fish`, on DeepFish, or on
 DeepFish and OzFish. The three stage-one experiments of the reference
@@ -15,8 +15,8 @@ Every run also needs `--run_dir`. The defaults are the reference values:
 cosine to zero with no warmup, weight decay 1e-4, gradient clip 0.1, EMA
 0.993, 13 query groups, seed 42.
 
-DeepFish is read from `~/.keras/paz/datasets/Deepfish` and downloaded
-there with `gdown` if missing, so DeepFish runs need `gdown` installed.
+DeepFish is read from `~/.keras/paz/datasets/Deepfish`. It is downloaded
+there only when missing, and only that download needs `gdown`.
 `--ozfish_root` is the OzFish folder that holds
 `frames_labelled/` and `manifests/`.
 
@@ -83,6 +83,58 @@ E15 scores COCO mAP twice per epoch, on the raw and on the EMA weights,
 over the full validation set, as the reference does; it ignores
 `--validation_steps`. That is slow on CPU, so give an E15 smoke run a
 small validation set.
+
+## Stage two: crab, fish and lobster
+
+`fine_tune.py` starts from a stage-one checkpoint and trains on a
+Roboflow-style COCO root (`train/`, `valid/`, `test/`, each with
+`_annotations.coco.json`). The class names come from the root.
+
+```bash
+KERAS_BACKEND=jax python fine_tune.py --variant large --root <COCO root> \
+    --source_weights <stage one run>/best_total.weights.h5 \
+    --run_dir <run dir>
+```
+
+- The recipe is the stage-one recipe with 100 epochs, no early stopping
+  and `best_total.weights.h5`, scored by COCO mAP over all classes.
+- `--source_weights` loads with `skip_mismatch=True`, so the class heads
+  start fresh and are then reset to the 0.01 prior. Use the same
+  `--num_groups` as the stage-one run: a weights file is keyed by layer
+  position, and a different group count shifts the decoder layers, which
+  Keras then skips with only a warning. When a `parameters.json` sits
+  beside `--source_weights`, a different `variant` or `num_groups` stops
+  the run before any model is built.
+- `--rare_classes` (default `crab,lobster`) names the classes whose
+  training images are copied `--num_copies` times (default 30, 0 turns it
+  off). Names must match the root exactly, or the run stops. Validation
+  is never oversampled.
+- Run directory, resume and outputs are as in stage one. `parameters.json`
+  pins `--root` and `--source_weights` as absolute paths and
+  `--rare_classes` as written.
+
+## Evaluation
+
+`evaluate.py` scores a checkpoint on one split with the metric of the
+reference paper and the COCO numbers beside it.
+
+```bash
+KERAS_BACKEND=jax python evaluate.py --variant large --root <COCO root> \
+    --weights <run dir>/best_total.weights.h5 --output_dir <folder>
+```
+
+- Rebuild the graph that trained: pass the run's `--variant` and
+  `--num_groups` (default 13).
+- Each query keeps its best class when the sigmoid score is above
+  `--score_thresh` (default 0.3). Boxes are not clipped.
+- Detections are matched greedily per class at IOU 0.5, highest score
+  first. AP50 is the 11-point interpolation; precision, recall and F1 are
+  read at the threshold. Means run over the classes with ground truth or
+  detections; weighted F1 weights each class by its box count.
+- `COCO_mAP`, `COCO_mAP_50` and `COCO_mAP_75` come from
+  `paz.evaluation.compute_COCO_mAP` on the top 300 query and class pairs.
+- `results.json` holds the per-class lists and every scalar;
+  `summary.csv` holds one row of the scalars.
 
 ## Layer decay is off
 
